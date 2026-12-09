@@ -28,6 +28,7 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
+  type BrowserWindowConstructorOptions,
 } from 'electron'
 import { resolveDesktopPaths } from './paths.ts'
 import { DesktopProjectManager } from './project-manager.ts'
@@ -275,6 +276,27 @@ function platformLoginUrl(authorizeUrl: string): string {
   return url.href
 }
 
+/**
+ * Windows workspace window options with the acrylic backdrop when available; older
+ * Windows versions keep the opaque caption and workspace fallback.
+ * @param primary - Whether this is the product workspace window.
+ * @returns Constructor options for a Windows workspace window; empty elsewhere.
+ */
+function windowsWorkspaceWindowOptions(primary: boolean): BrowserWindowConstructorOptions {
+  if (process.platform !== 'win32' || !primary) return {}
+  const fill = WINDOWS_ACRYLIC ? '#00000000' : chromeFallbackFill()
+  return {
+    backgroundColor: fill,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      height: WINDOWS_TITLEBAR_HEIGHT,
+      color: fill,
+      symbolColor: nativeTheme.shouldUseDarkColors ? '#f9fafb' : '#0f1115',
+    },
+    ...(WINDOWS_ACRYLIC ? { backgroundMaterial: 'acrylic' as const } : {}),
+  }
+}
+
 function createWindow(preload: string, show = false, primary = false): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,
@@ -282,15 +304,7 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
     minWidth: 520,
     minHeight: 600,
     show,
-    // Acrylic shows only through a transparent page background; older Windows
-    // versions keep the opaque caption and workspace fallback.
-    ...(process.platform === 'win32' && primary ? {
-      backgroundColor: WINDOWS_ACRYLIC ? '#00000000' : chromeFallbackFill(),
-      titleBarStyle: 'hidden' as const,
-      titleBarOverlay: { height: WINDOWS_TITLEBAR_HEIGHT, color: WINDOWS_ACRYLIC ? '#00000000' : chromeFallbackFill(),
-        symbolColor: nativeTheme.shouldUseDarkColors ? '#f9fafb' : '#0f1115' },
-      ...(WINDOWS_ACRYLIC ? { backgroundMaterial: 'acrylic' as const } : {}),
-    } : {}),
+    ...windowsWorkspaceWindowOptions(primary),
     // hiddenInset places traffic lights inside the sidebar; sidebar vibrancy
     // needs a transparent window background to show through the page.
     ...(process.platform === 'darwin' ? {
@@ -301,6 +315,9 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
       // 'followWindow' washes the sidebar out behind an unfocused window.
       visualEffectState: 'active' as const,
       backgroundColor: '#00000000',
+      // A click on an inactive window also reaches the page, so one click
+      // both activates the window and performs the clicked action.
+      acceptFirstMouse: true,
     } : {}),
     webPreferences: {
       preload,
@@ -738,7 +755,9 @@ async function main(): Promise<void> {
   }
 
   const manifest: unknown = JSON.parse(await readFile(join(app.getAppPath(), 'package.json'), 'utf8'))
-  const channelSettings = new DesktopUpdateSettings(app.getPath('userData'))
+  const defaultChannel = typeof manifest === 'object' && manifest !== null
+    && 'dshDesktopUpdateChannel' in manifest && manifest.dshDesktopUpdateChannel === 'develop' ? 'develop' : 'stable'
+  const channelSettings = new DesktopUpdateSettings(app.getPath('userData'), defaultChannel)
   const initialChannel = await channelSettings.load()
   let configVersion: DesktopUpdateConfigVersion = initialChannel.kind === 'ready' ? initialChannel.configVersion : '0'
   channelState = {
@@ -964,18 +983,21 @@ async function main(): Promise<void> {
     return channelState
   })
   let channelRequests = 0
-  ipcMain.handle(DESKTOP_IPC.updatesChannelSet, async (event, channel: unknown): Promise<DesktopChannelChangeResult> => {
-    assertProductSender(event)
+  const changeChannel = async (channel: unknown, unlock: boolean): Promise<DesktopChannelChangeResult> => {
     if (!isDesktopUpdateChannel(channel)) throw new Error('desktop update: unsupported channel')
     if (channelState === undefined) throw new Error('desktop update: settings are not initialized')
+    if (channel === 'nightly' && !channelState.unlocked && !unlock) {
+      throw new Error('desktop update: nightly requires explicit confirmation')
+    }
     channelRequests++
     publishChannel({ ...channelState, changing: true })
     try {
       const kind = await updates.switchChannel(channel, async () => {
         try {
-          await channelSettings.save(channel)
+          const unlocked = channelState?.unlocked === true || unlock
+          await channelSettings.save(channel, unlocked)
           configVersion = '1'
-          if (channelState !== undefined) channelState = { ...channelState, unlocked: true }
+          if (channelState !== undefined) channelState = { ...channelState, unlocked }
         } catch (error) {
           if (channelSaveFailure(error) === 'uncertain') {
             configVersion = '0'
@@ -1005,6 +1027,14 @@ async function main(): Promise<void> {
         ...(updates.configurationFailure === 'cleanup' ? { error: 'cleanup' as const } : {}) })
       return { kind: 'failed', state, reason: channelSaveFailure(error) }
     }
+  }
+  ipcMain.handle(DESKTOP_IPC.updatesChannelSet, (event, channel: unknown) => {
+    assertProductSender(event)
+    return changeChannel(channel, false)
+  })
+  ipcMain.handle(DESKTOP_IPC.updatesChannelUnlock, (event) => {
+    assertProductSender(event)
+    return changeChannel('nightly', true)
   })
   ipcMain.handle(DESKTOP_IPC.updatesStatus, (event) => {
     assertProductSender(event)

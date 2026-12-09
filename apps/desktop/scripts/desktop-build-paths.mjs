@@ -25,11 +25,10 @@ export function desktopDownloadCache(environment = process.env, platform = proce
     }
     return join(configured, 'downloads')
   }
-  const base = platform === 'win32'
-    ? environment.LOCALAPPDATA ?? join(home, 'AppData', 'Local')
-    : platform === 'darwin'
-      ? join(home, 'Library', 'Caches')
-      : environment.XDG_CACHE_HOME ?? join(home, '.cache')
+  let base
+  if (platform === 'win32') base = environment.LOCALAPPDATA ?? join(home, 'AppData', 'Local')
+  else if (platform === 'darwin') base = join(home, 'Library', 'Caches')
+  else base = environment.XDG_CACHE_HOME ?? join(home, '.cache')
   return join(base, 'dsh-desktop', 'downloads')
 }
 

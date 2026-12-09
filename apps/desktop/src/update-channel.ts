@@ -1,7 +1,7 @@
 /** Desktop update channel identifier shared across local settings, coordinator, and IPC. */
-import type { DesktopUpdatePreferences } from './settings-file.ts'
+import { isDesktopUpdateChannel, type DesktopUpdatePreferences } from './settings-file.ts'
 
-/** Update channel identifier (`stable` or `nightly`). */
+/** Update channel identifier (`stable`, `develop` or `nightly`). */
 export type DesktopUpdateChannel = DesktopUpdatePreferences['channel']
 
 /** Feed file the packaged updater requests; `latest` follows the newest GitHub Release. */
@@ -19,7 +19,7 @@ export function desktopUpdateFeedChannel(manifest: unknown, channel: DesktopUpda
   if (typeof manifest !== 'object' || manifest === null) throw new Error('desktop update: invalid application manifest')
   if (!('dshDesktopUpdateFeedChannel' in manifest)) return channel
   const feedChannel = manifest.dshDesktopUpdateFeedChannel
-  if (feedChannel !== 'latest' && feedChannel !== 'nightly' && feedChannel !== 'stable') {
+  if (feedChannel !== 'latest' && !isDesktopUpdateChannel(feedChannel)) {
     throw new Error('desktop update: invalid packaged feed channel')
   }
   return feedChannel
